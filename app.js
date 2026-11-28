@@ -8,6 +8,9 @@ const HISTORY_SECONDS = 60;
 const REPORTS_PER_SECOND = 20; // must match meter-worklet.js
 const HISTORY_LEN = HISTORY_SECONDS * REPORTS_PER_SECOND;
 const OFFSET_KEY = "slm.offset";
+const SAVE_LOC_KEY = "slm.saveLocation";
+const MIN_RECORDING_SECONDS = 2;
+const CHECKPOINT_MS = 10000;   // save an in-progress recording this often
 const FLOOR = 1e-12;           // mean-square floor (-120 dBFS)
 
 // ---------- Elements ----------
@@ -19,6 +22,7 @@ const el = {
   sMin: $("sMin"), sLeq: $("sLeq"), sMax: $("sMax"), sPeak: $("sPeak"), sDur: $("sDur"),
   chart: $("chart"), exposure: $("exposure"), ref: $("ref"),
   offset: $("offset"), offsetOut: $("offsetOut"), offsetReset: $("offsetReset"), raw: $("raw"),
+  saveLoc: $("saveLoc"), locLine: $("locLine"),
 };
 
 // ---------- State ----------
@@ -36,6 +40,11 @@ const state = {
   reports: 0,
   history: new Float32Array(HISTORY_LEN).fill(NaN),
   historyPos: 0,
+  // recording
+  rec: null, secSum: 0, secN: 0, checkpointTimer: null,
+  // location
+  saveLocation: loadBool(SAVE_LOC_KEY, true),
+  geoWatch: null, geoStatus: "off", lastFix: null,
 };
 
 // ---------- Helpers ----------
@@ -50,6 +59,16 @@ function loadOffset() {
     if (Number.isFinite(v)) return v;
   } catch (_) { /* storage unavailable */ }
   return DEFAULT_OFFSET;
+}
+function loadBool(key, fallback) {
+  try {
+    const v = localStorage.getItem(key);
+    if (v === "1" || v === "0") return v === "1";
+  } catch (_) { /* storage unavailable */ }
+  return fallback;
+}
+function saveBool(key, v) {
+  try { localStorage.setItem(key, v ? "1" : "0"); } catch (_) { /* ignore */ }
 }
 function saveOffset(v) {
   try { localStorage.setItem(OFFSET_KEY, String(v)); } catch (_) { /* ignore */ }
@@ -170,7 +189,9 @@ async function start() {
 
     state.running = true;
     resetStats();
-    setStatus("live", "Measuring");
+    beginRecording();
+    startGeo();
+    setStatus("live", "Recording");
     el.start.textContent = "Stop";
     el.start.disabled = false;
     requestWakeLock();
@@ -192,6 +213,8 @@ async function start() {
 }
 
 function stop() {
+  finishRecording();
+  stopGeo();
   state.running = false;
   if (state.stream) state.stream.getTracks().forEach((t) => t.stop());
   if (state.ctx) state.ctx.close().catch(() => {});
@@ -236,6 +259,15 @@ function onReport({ fast, slow, sum, n, peak }) {
     if (level > state.max) state.max = level;
   }
 
+  // One reading per second goes into the recording.
+  state.secSum += sum;
+  state.secN += n;
+  if (state.rec && state.ctx && state.secN >= state.ctx.sampleRate) {
+    addSample(toDb(state.secSum / state.secN) + state.offset);
+    state.secSum = 0;
+    state.secN = 0;
+  }
+
   state.history[state.historyPos] = level;
   state.historyPos = (state.historyPos + 1) % HISTORY_LEN;
 
@@ -249,6 +281,157 @@ function resetStats() {
   state.history.fill(NaN); state.historyPos = 0;
   if (state.meter) state.meter.port.postMessage("reset");
   renderNumbers();
+}
+
+// ---------- Recordings ----------
+const round1 = (v) => (Number.isFinite(v) ? Math.round(v * 10) / 10 : null);
+
+function beginRecording() {
+  const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  state.rec = {
+    id,
+    start: new Date().toISOString(),
+    end: null,
+    durationSec: 0,
+    weighting: state.weighting,
+    response: state.response,
+    offset: state.offset,
+    leq: null, min: null, max: null, peak: null,
+    location: null,
+    note: "",
+    status: "recording",
+    samples: [],
+  };
+  state.secSum = 0;
+  state.secN = 0;
+  if (state.lastFix) updateRecordingLocation(state.lastFix);
+  clearInterval(state.checkpointTimer);
+  state.checkpointTimer = setInterval(checkpoint, CHECKPOINT_MS);
+}
+
+function addSample(db) {
+  const s = { t: state.rec.samples.length + 1, db: round1(db) };
+  const fix = state.lastFix;
+  if (state.saveLocation && fix && Date.now() - fix.time < 30000) {
+    s.lat = Math.round(fix.lat * 1e6) / 1e6;
+    s.lon = Math.round(fix.lon * 1e6) / 1e6;
+  }
+  state.rec.samples.push(s);
+}
+
+function fillSummary(rec) {
+  rec.end = new Date().toISOString();
+  rec.durationSec = rec.samples.length;
+  rec.offset = state.offset;
+  const off = state.offset;
+  rec.leq = round1(leq() + off);
+  rec.min = round1(state.min + off);
+  rec.max = round1(state.max + off);
+  rec.peak = round1(state.peak + off);
+  if (rec.min == null && rec.samples.length) rec.min = Math.min(...rec.samples.map((s) => s.db));
+  if (rec.max == null && rec.samples.length) rec.max = Math.max(...rec.samples.map((s) => s.db));
+}
+
+function checkpoint() {
+  if (!state.rec || !state.rec.samples.length) return;
+  fillSummary(state.rec);
+  Recordings.checkpoint(state.rec);
+}
+
+function finishRecording() {
+  clearInterval(state.checkpointTimer);
+  state.checkpointTimer = null;
+  const rec = state.rec;
+  state.rec = null;
+  if (!rec) return;
+  if (rec.samples.length < MIN_RECORDING_SECONDS) {
+    // Too short to be useful. Remove any checkpoint that was written.
+    Store.remove(rec.id).catch(() => {});
+    return;
+  }
+  fillSummary(rec);
+  rec.status = "complete";
+  Recordings.finish(rec);
+}
+
+// Reset and setting changes close the current recording and open a new one,
+// so each saved recording has one consistent set of settings.
+function newSegment() {
+  if (state.running) finishRecording();
+  resetStats();
+  if (state.running) beginRecording();
+}
+
+window.addEventListener("pagehide", checkpoint);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") checkpoint();
+});
+
+// ---------- Location ----------
+function startGeo() {
+  if (!state.saveLocation || state.geoWatch != null) return renderLoc();
+  if (!("geolocation" in navigator)) {
+    state.geoStatus = "unavailable";
+    return renderLoc();
+  }
+  state.geoStatus = "waiting";
+  renderLoc();
+  state.geoWatch = navigator.geolocation.watchPosition(
+    (pos) => {
+      state.lastFix = {
+        lat: pos.coords.latitude,
+        lon: pos.coords.longitude,
+        accuracy: pos.coords.accuracy,
+        time: Date.now(),
+      };
+      state.geoStatus = "ok";
+      if (state.rec) updateRecordingLocation(state.lastFix);
+      renderLoc();
+    },
+    (err) => {
+      state.geoStatus = err.code === 1 ? "denied" : state.lastFix ? "ok" : "unavailable";
+      if (err.code === 1) stopGeo(true);
+      renderLoc();
+    },
+    { enableHighAccuracy: true, maximumAge: 10000, timeout: 30000 }
+  );
+}
+
+function stopGeo(keepStatus) {
+  if (state.geoWatch != null) navigator.geolocation.clearWatch(state.geoWatch);
+  state.geoWatch = null;
+  if (!keepStatus) {
+    state.geoStatus = "off";
+    state.lastFix = null;
+  }
+  renderLoc();
+}
+
+// A recording keeps its most accurate fix as its location.
+function updateRecordingLocation(fix) {
+  if (!state.saveLocation) return;
+  const cur = state.rec.location;
+  if (!cur || !(cur.accuracy <= fix.accuracy)) {
+    state.rec.location = {
+      lat: Math.round(fix.lat * 1e6) / 1e6,
+      lon: Math.round(fix.lon * 1e6) / 1e6,
+      accuracy: Math.round(fix.accuracy),
+    };
+  }
+}
+
+function renderLoc() {
+  const s = state.saveLocation ? state.geoStatus : "disabled";
+  el.locLine.dataset.state = s;
+  const f = state.lastFix;
+  el.locLine.textContent = {
+    disabled: "Location is not saved",
+    off: "Location will be requested when you press Start",
+    waiting: "Finding location…",
+    ok: f ? `${f.lat.toFixed(5)}, ${f.lon.toFixed(5)} · ±${Math.round(f.accuracy)} m` : "Finding location…",
+    denied: "Location blocked. Allow it for this site to save where you measured.",
+    unavailable: "Location unavailable on this device",
+  }[s];
 }
 
 function leq() {
@@ -419,22 +602,21 @@ function loop() {
 
 // ---------- Wiring ----------
 el.start.addEventListener("click", () => (state.running ? stop() : start()));
-el.reset.addEventListener("click", resetStats);
+el.reset.addEventListener("click", newSegment);
 
 document.querySelectorAll('input[name="weighting"]').forEach((r) =>
   r.addEventListener("change", () => {
     state.weighting = r.value;
     routeSource();
     renderMode();
-    resetStats(); // A and Z readings are different quantities
+    newSegment(); // A and Z readings are different quantities
   })
 );
 document.querySelectorAll('input[name="response"]').forEach((r) =>
   r.addEventListener("change", () => {
     state.response = r.value;
-    state.min = Infinity; state.max = -Infinity; state.reports = 0;
     renderMode();
-    renderNumbers();
+    newSegment();
   })
 );
 
@@ -461,8 +643,25 @@ new ResizeObserver(sizeChart).observe(el.chart);
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", readColors);
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(readColors);
 
+el.saveLoc.checked = state.saveLocation;
+el.saveLoc.addEventListener("change", () => {
+  state.saveLocation = el.saveLoc.checked;
+  saveBool(SAVE_LOC_KEY, state.saveLocation);
+  if (state.saveLocation && state.running) startGeo();
+  else if (!state.saveLocation) {
+    stopGeo();
+    if (state.rec) {
+      state.rec.location = null;
+      state.rec.samples.forEach((s) => { delete s.lat; delete s.lon; });
+    }
+  }
+  renderLoc();
+});
+
 renderScale();
 renderOffset();
+renderLoc();
+Recordings.init();
 renderMode();
 readColors();
 sizeChart();

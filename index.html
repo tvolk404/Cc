@@ -55,6 +55,14 @@
         </fieldset>
       </div>
 
+      <div class="loc-row">
+        <label class="check" for="saveLoc">
+          <input type="checkbox" id="saveLoc" checked>
+          <span>Save location with recordings</span>
+        </label>
+        <span class="loc" id="locLine" data-state="off">Location will be requested when you press Start</span>
+      </div>
+
       <p class="error" id="error" hidden></p>
     </section>
 
@@ -72,6 +80,26 @@
         <span class="hint">Dashed line: 85 dB, the usual hearing-risk threshold</span>
       </div>
       <div class="chart-box"><canvas id="chart" height="220"></canvas></div>
+    </section>
+
+    <section class="panel" id="recordings">
+      <div class="panel-head">
+        <h2>Recordings <span id="recCount"></span></h2>
+      </div>
+      <p class="fine">Each Start to Stop is saved on this device, with one reading per second and the location. Reset or changing Weighting or Response starts a new recording.</p>
+      <div class="rec-toolbar">
+        <button id="exportSummary" type="button">Summary CSV</button>
+        <button id="exportReadings" type="button">All readings CSV</button>
+        <button id="exportJson" type="button">JSON</button>
+        <button id="deleteAll" type="button" class="danger">Delete all</button>
+      </div>
+      <div class="map-box" id="mapBox" hidden>
+        <div id="map"></div>
+        <p class="fine" id="mapMsg" hidden></p>
+      </div>
+      <p class="empty" id="recEmpty">No recordings yet. Press Start, measure for a few seconds, then press Stop. The result is saved here.</p>
+      <div class="rec-list" id="recList"></div>
+      <p class="error" id="storeWarn" hidden></p>
     </section>
 
     <div class="two">
@@ -112,10 +140,11 @@
     </section>
 
     <footer class="foot">
-      Audio is processed on your device and never uploaded. Echo cancellation, noise suppression and automatic gain are turned off for accurate readings where the browser allows it.
+      Audio, readings and locations stay on your device and are never uploaded. The map loads its tiles from OpenStreetMap. Echo cancellation, noise suppression and automatic gain are turned off for accurate readings where the browser allows it.
     </footer>
   </main>
 
+  <script src="recordings.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
