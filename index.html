@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Sound Level Meter</title>
+  <meta name="description" content="Measure noise levels in decibels with your device microphone.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="wrap">
+    <header class="top">
+      <h1>Sound Level Meter</h1>
+      <p class="sub">Live noise level from your microphone, in decibels.</p>
+    </header>
+
+    <section class="readout" aria-live="off">
+      <div class="readout-head">
+        <span class="status" id="status" data-state="idle">Ready</span>
+        <span class="mode" id="modeLabel">A-weighted · Fast</span>
+      </div>
+
+      <div class="big">
+        <span class="value" id="value">--.-</span>
+        <span class="unit" id="unit">dB(A)</span>
+      </div>
+      <div class="zone" id="zone">Press Start to measure</div>
+
+      <div class="bar" aria-hidden="true">
+        <div class="bar-track">
+          <div class="bar-fill" id="barFill"></div>
+          <div class="bar-peak" id="barPeak"></div>
+        </div>
+        <div class="bar-scale" id="barScale"></div>
+      </div>
+
+      <div class="controls">
+        <button id="startBtn" class="primary" type="button">Start</button>
+        <button id="resetBtn" type="button">Reset stats</button>
+      </div>
+
+      <div class="toggles">
+        <fieldset class="seg">
+          <legend>Weighting</legend>
+          <label><input type="radio" name="weighting" id="wA" value="A" checked><span>A</span></label>
+          <label><input type="radio" name="weighting" id="wZ" value="Z"><span>Z (flat)</span></label>
+        </fieldset>
+        <fieldset class="seg">
+          <legend>Response</legend>
+          <label><input type="radio" name="response" id="rF" value="fast" checked><span>Fast</span></label>
+          <label><input type="radio" name="response" id="rS" value="slow"><span>Slow</span></label>
+        </fieldset>
+      </div>
+
+      <p class="error" id="error" hidden></p>
+    </section>
+
+    <section class="stats" aria-label="Session statistics">
+      <div class="stat"><span class="k">Min</span><span class="v" id="sMin">--</span></div>
+      <div class="stat"><span class="k">Leq (average)</span><span class="v" id="sLeq">--</span></div>
+      <div class="stat"><span class="k">Max</span><span class="v" id="sMax">--</span></div>
+      <div class="stat"><span class="k">Peak</span><span class="v" id="sPeak">--</span></div>
+      <div class="stat"><span class="k">Duration</span><span class="v" id="sDur">0:00</span></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Last 60 seconds</h2>
+        <span class="hint">Dashed line: 85 dB, the usual hearing-risk threshold</span>
+      </div>
+      <div class="chart-box"><canvas id="chart" height="220"></canvas></div>
+    </section>
+
+    <div class="two">
+      <section class="panel">
+        <div class="panel-head"><h2>Safe listening time</h2></div>
+        <p class="exposure" id="exposure">Start measuring to see how long this level is safe per day.</p>
+        <p class="fine">Based on the NIOSH limit: 85 dB(A) for 8 hours, halved for every 3 dB above that. Uses the session Leq.</p>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>What it sounds like</h2></div>
+        <ol class="ref" id="ref">
+          <li data-db="120"><span>120</span>Siren up close, thunder</li>
+          <li data-db="110"><span>110</span>Rock concert, chainsaw</li>
+          <li data-db="100"><span>100</span>Motorcycle, nightclub</li>
+          <li data-db="90"><span>90</span>Lawn mower, subway train</li>
+          <li data-db="80"><span>80</span>Busy traffic, alarm clock</li>
+          <li data-db="70"><span>70</span>Vacuum cleaner, busy restaurant</li>
+          <li data-db="60"><span>60</span>Normal conversation</li>
+          <li data-db="50"><span>50</span>Quiet office, moderate rain</li>
+          <li data-db="40"><span>40</span>Library, quiet room</li>
+          <li data-db="30"><span>30</span>Whisper</li>
+          <li data-db="20"><span>20</span>Rustling leaves</li>
+        </ol>
+      </section>
+    </div>
+
+    <section class="panel">
+      <div class="panel-head"><h2>Calibration</h2></div>
+      <p class="fine">Phone and laptop microphones differ, so readings are estimates. Place your device next to a calibrated meter (or use a known sound source) and move the slider until both show the same number. Your setting is saved on this device.</p>
+      <div class="cal">
+        <label for="offset">Offset</label>
+        <input type="range" id="offset" min="60" max="140" step="0.5" value="100">
+        <output id="offsetOut" for="offset">+100.0 dB</output>
+        <button id="offsetReset" type="button">Default</button>
+      </div>
+      <p class="fine">Raw signal: <span id="raw">--</span> dBFS. Displayed level = dBFS + offset.</p>
+    </section>
+
+    <footer class="foot">
+      Audio is processed on your device and never uploaded. Echo cancellation, noise suppression and automatic gain are turned off for accurate readings where the browser allows it.
+    </footer>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
